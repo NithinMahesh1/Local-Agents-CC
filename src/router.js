@@ -21,7 +21,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { ANTHROPIC_URL, HEALTH_PATH } from './config.js';
 import { clampBoxEffort } from './effort.js';
 import {
-  anthropicToOpenAIRequest, createStreamTranslator, openAIToAnthropicResponse,
+  anthropicToOpenAIRequest, createStreamTranslator, openAIToAnthropicResponse, StreamProblem,
 } from './openai-translate.js';
 
 /**
@@ -203,6 +203,16 @@ export async function startRouter(options) {
         res.end();
         upstreamReq.destroy();
       };
+      // Ends the stream for an answer that could not be translated. A StreamProblem (an error
+      // record, or an answer that broke off) holds fixed text only, so its message can be logged.
+      const failTranslation = (error) => {
+        if (error instanceof StreamProblem) {
+          stop(`${serverLabel} ${error.message}`, error.message);
+          return;
+        }
+        stop(`spark-router could not translate the answer of ${serverLabel}`,
+          'answer not translated');
+      };
       const handleLine = (line) => {
         const text = line.trim();
         if (!text.startsWith('data:')) {
@@ -230,9 +240,8 @@ export async function startRouter(options) {
             handleLine(line);
             newline = pending.indexOf('\n');
           }
-        } catch {
-          stop(`spark-router could not translate the answer of ${serverLabel}`,
-            'answer not translated');
+        } catch (error) {
+          failTranslation(error);
         }
       });
       upstreamRes.on('error', (err) => {
@@ -244,16 +253,17 @@ export async function startRouter(options) {
         if (finished || requestAborted) {
           return;
         }
+        let events;
         try {
           pending += decoder.end();
           handleLine(pending);
-        } catch {
-          stop(`spark-router could not translate the answer of ${serverLabel}`,
-            'answer not translated');
+          events = translator.end();
+        } catch (error) {
+          failTranslation(error);
           return;
         }
         finished = true;
-        for (const event of translator.end()) {
+        for (const event of events) {
           res.write(event);
         }
         res.end();
@@ -314,7 +324,7 @@ export async function startRouter(options) {
 
       // 3. Health
       if (pathname === HEALTH_PATH) {
-        const results = await Promise.all(servers.map((entry) => probeServer(entry.url)));
+        const results = await Promise.all(servers.map((entry) => probeServer(entry)));
         const serverHealth = Object.fromEntries(servers.map((entry, index) => {
           return [entry.name, results[index] ? 'ok' : 'unreachable'];
         }));
@@ -534,13 +544,17 @@ export async function startRouter(options) {
   });
 }
 
-// True when the server answers GET /health with a 2xx status within 3 seconds. Never throws.
-function probeServer(baseUrl) {
+// True when the server answers within 3 seconds. Never throws. A vLLM server (type "anthropic")
+// must answer GET /health with a 2xx status. LM Studio and Ollama (type "openai") have no
+// /health path: they get GET /v1/models without a key, and a 2xx, 401 or 403 status counts
+// (401 and 403 mean that the server is up and wants a key).
+function probeServer(entry) {
+  const openai = entry.type === 'openai';
   return new Promise((resolve) => {
     let ok = false;
     let probeReq;
     try {
-      const healthUrl = new URL('/health', baseUrl);
+      const healthUrl = new URL(openai ? '/v1/models' : '/health', entry.url);
       probeReq = (healthUrl.protocol === 'https:' ? https : http).request(
         healthUrl,
         { method: 'GET', headers: {} }
@@ -553,7 +567,8 @@ function probeServer(baseUrl) {
       probeReq.destroy();
     }, 3000);
     probeReq.on('response', (upstreamRes) => {
-      ok = upstreamRes.statusCode >= 200 && upstreamRes.statusCode < 300;
+      const status = upstreamRes.statusCode;
+      ok = (status >= 200 && status < 300) || (openai && (status === 401 || status === 403));
       upstreamRes.resume();
       clearTimeout(timeout);
       resolve(ok);

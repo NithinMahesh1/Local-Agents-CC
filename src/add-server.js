@@ -111,13 +111,15 @@ export async function runAddServer({
 
     let model;
     for (let attempt = 0; attempt < 3; attempt++) {
-      model = await askModel(reader, check.models, undefined, say);
-      const lower = model.toLowerCase();
-      if (model && !existingServers.some((s) => s.models.some((m) => m.toLowerCase() === lower))) {
+      const answer = await askModel(reader, check.models, undefined, say);
+      const lower = answer.toLowerCase();
+      const taken = existingServers.some((s) => s.models.some((m) => m.toLowerCase() === lower));
+      if (answer && !taken) {
+        model = answer;
         break;
       }
       if (attempt < 2) {
-        say(`A server already uses model "${model}".`);
+        say(answer ? `A server already uses model "${answer}".` : 'Model name cannot be empty.');
       }
     }
     if (!model) {

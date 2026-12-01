@@ -68,7 +68,7 @@ If the AI server's firewall allows only IPv4, a name that resolves to an IPv6 ad
 
 ## Other hardware
 
-Any computer that serves a model with the Anthropic Messages API, a Bearer key, `/health` endpoint, and tool calling works. The author only tested this on a DGX Spark.
+Any computer that serves a model with the Anthropic Messages API, a Bearer key, `/health` endpoint, and tool calling works. A server with the OpenAI API, such as LM Studio or Ollama, also works: see [More than one local server](multiple-servers.md). The author only tested this on a DGX Spark.
 
 ## Speed
 

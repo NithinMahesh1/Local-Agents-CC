@@ -328,4 +328,43 @@ describe('add-server.js', () => {
     assert.strictEqual(result, 1);
     assert.ok(output.text.includes('Setup stopped. Nothing was saved.'));
   });
+
+  test('8. Three unusable model names: nothing saved', async () => {
+    const { tmpDir, env } = setupTmp();
+    const sFile = settingsFile(env, 'linux');
+    fs.mkdirSync(path.dirname(sFile), { recursive: true });
+    const before = JSON.stringify({
+      servers: [{ name: 'spark', url: 'http://127.0.0.1:8', models: ['m1'], type: 'anthropic' }],
+      modelOptionName: 'X',
+    }) + '\n';
+    fs.writeFileSync(sFile, before);
+    const keyFile = path.join(tmpDir, '.config', 'local-model', 'api-key');
+    fs.mkdirSync(path.dirname(keyFile), { recursive: true });
+    fs.writeFileSync(keyFile, 'k1\n');
+
+    // Answers: an empty model name, then "m1" twice (spark already uses it).
+    const input = new PassThrough();
+    input.end('desktop\nhttp://127.0.0.1:1234\n1\nk2\n\nm1\nM1\n');
+
+    const output = { text: '', write(t) { this.text += t; return true; } };
+
+    const fetchFn = async (url) => {
+      if (url.endsWith('/health')) {
+        return { ok: true, status: 200 };
+      }
+      if (url.endsWith('/v1/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [] }) };
+      }
+      throw new Error('unexpected url');
+    };
+
+    await assert.rejects(
+      runAddServer({ env, platform: 'linux', input, output, fetchFn, timeoutMs: 1000 }),
+      /no usable model name after 3 tries/,
+    );
+    assert.ok(output.text.includes('Model name cannot be empty.'));
+    assert.ok(output.text.includes('A server already uses model "m1".'));
+    assert.strictEqual(fs.readFileSync(sFile, 'utf8'), before);
+    assert.strictEqual(fs.existsSync(path.join(path.dirname(keyFile), 'api-key-desktop')), false);
+  });
 });

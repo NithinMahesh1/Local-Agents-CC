@@ -183,7 +183,12 @@ export async function main(argv, {
       return 1;
     }
     try {
-      const { localUrl, localModels, keyFile } = loadConfig(env, platform);
+      const { localUrl, localModels, keyFile, servers } = loadConfig(env, platform);
+      if (servers[0].type === 'openai') {
+        note('--benchmark measures only servers that use the Anthropic API (such as vLLM). '
+          + 'The first server in the settings file uses the OpenAI API.');
+        return 1;
+      }
       const key = readKeyFile(keyFile);
       return await runBenchmark({ localUrl, model: localModels[0], key, output: stdout });
     } catch (error) {

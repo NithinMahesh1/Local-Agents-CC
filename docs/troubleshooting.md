@@ -23,10 +23,10 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
 ## "warning - the local model server is not answering"
 
-- Cause: The router cannot reach `GET <AI server>/health`.
+- Cause: The router cannot reach the first AI server: `GET <AI server>/health`, or `GET <AI server>/v1/models` for LM Studio or Ollama (type `openai`).
 - Fix: Check that the AI server is on.
 - Fix: Check that the model server finished starting. A large model can take several minutes.
-- Fix: Check that `SPARK_ROUTER_LOCAL_URL` is correct.
+- Fix: Check that the address is correct: `SPARK_ROUTER_LOCAL_URL`, or the address of the first server in the settings file.
 - Fix: Check that the AI server's firewall allows your computer.
 - Fix: Try the AI server's IPv4 address instead of its name.
 

@@ -121,6 +121,13 @@ export function openAIToAnthropicResponse(openAIJson) {
 }
 
 /**
+ * A problem in an OpenAI stream that the router reports to Claude Code as an error event: the
+ * server sent an error record, or the stream ended before a finish_reason came. The message is
+ * fixed text, never text from the server, so the router can log it.
+ */
+export class StreamProblem extends Error {}
+
+/**
  * Makes a translator for ONE streamed answer. Feed it the parsed "data:" objects of the OpenAI
  * stream with push(), and call end() once when the stream is over. Both return a list of
  * complete Anthropic SSE records ("event: <type>\ndata: <json>\n\n").
@@ -130,7 +137,11 @@ export function openAIToAnthropicResponse(openAIJson) {
  * message_delta and message_stop. A block of text starts at the first text; a block of tool_use
  * starts at the first fragment of each tool call. A tool call whose block was already closed
  * (a server that mixes the fragments of two calls) is not reopened: that fragment is dropped.
+ *
+ * push() throws a StreamProblem for an error record, and end() throws one when no finish_reason
+ * came (the answer broke off). After a throw, push() and end() return an empty list.
  * @returns {{push: (chunk: object) => string[], end: () => string[]}}
+ * @throws {StreamProblem}
  */
 export function createStreamTranslator() {
   let started = false;
@@ -141,6 +152,10 @@ export function createStreamTranslator() {
   let inputTokens = 0;
   let outputTokens = 0;
   const toolBlocks = new Map();
+  // The key of the last tool call without an index, its id and the count of such calls.
+  let looseKey = null;
+  let looseId = null;
+  let looseCount = 0;
 
   function start(chunk, events) {
     if (started) {
@@ -191,6 +206,10 @@ export function createStreamTranslator() {
       if (stopped || !isObject(chunk)) {
         return events;
       }
+      if ((chunk.error !== undefined && chunk.error !== null) || chunk.object === 'error') {
+        stopped = true;
+        throw new StreamProblem('sent an error');
+      }
       if (isObject(chunk.usage)) {
         inputTokens = chunk.usage.prompt_tokens ?? inputTokens;
         outputTokens = chunk.usage.completion_tokens ?? outputTokens;
@@ -228,23 +247,48 @@ export function createStreamTranslator() {
         return events;
       }
       stopped = true;
+      if (finishReason === null) {
+        throw new StreamProblem('stopped before the end of its answer');
+      }
       start(null, events);
       closeBlock(events);
+      // OpenAI servers send the token counts in the last chunk, after message_start went out.
+      const usage = inputTokens > 0
+        ? { input_tokens: inputTokens, output_tokens: outputTokens }
+        : { output_tokens: outputTokens };
       events.push(sse('message_delta', {
         type: 'message_delta',
         delta: { stop_reason: mapFinishReason(finishReason), stop_sequence: null },
-        usage: { output_tokens: outputTokens },
+        usage,
       }));
       events.push(sse('message_stop', { type: 'message_stop' }));
       return events;
     },
   };
 
+  // The key of a tool call fragment. Most servers number the calls with index. For a server that
+  // sends no index, a fragment with a new id, or with a name and no id, starts a new call; any
+  // other fragment continues the last call.
+  function toolKey(call) {
+    if (Number.isInteger(call.index)) {
+      return call.index;
+    }
+    const id = typeof call.id === 'string' && call.id !== '' ? call.id : null;
+    const name = call.function?.name;
+    const hasName = typeof name === 'string' && name !== '';
+    if (looseKey === null || (id !== null && id !== looseId) || (id === null && hasName)) {
+      looseKey = `loose-${looseCount}`;
+      looseCount += 1;
+      looseId = id;
+    }
+    return looseKey;
+  }
+
   function pushToolCall(call, events) {
     if (!isObject(call)) {
       return;
     }
-    const key = Number.isInteger(call.index) ? call.index : 0;
+    const key = toolKey(call);
     const fragment = typeof call.function?.arguments === 'string' ? call.function.arguments : '';
     if (!toolBlocks.has(key)) {
       const index = openNew('tool_use', {

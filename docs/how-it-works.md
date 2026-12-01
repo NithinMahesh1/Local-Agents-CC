@@ -72,12 +72,19 @@ The router returns HTTP 502 if the AI server or Anthropic cannot be reached.
 The router returns an Anthropic-style error body when it returns HTTP 502.
 The router returns HTTP 413 if a request body is larger than 256 MiB.
 The router returns HTTP 400 if the request URL cannot be parsed.
+For an AI server of type `openai` (LM Studio or Ollama), the router converts each streamed piece of the answer to an Anthropic event.
+If that server sends an error record in the stream, or the stream ends before the answer is complete, the router ends the stream with an Anthropic `error` event.
+The error event does not hold the text of the error record.
 
 ## Health check
 
 A GET request to `http://127.0.0.1:8799/__spark-router/health` checks the system status.
-The router checks the local model server with a GET request to `<AI server>/health`.
-The router uses a 3-second limit for this check.
+The router checks each AI server in the settings file, all at the same time.
+For a server of type `anthropic` (for example vLLM), it sends a GET request to `<AI server>/health`.
+For a server of type `openai` (LM Studio or Ollama), it sends a GET request to `<AI server>/v1/models`, because these servers have no `/health` path.
+For a server of type `openai`, an answer of HTTP 401 or 403 also counts as up: the server answers, but wants a key.
+The answer holds `router`, `local_model_server` (the state of the first AI server) and `servers` (the state of each AI server by name: `ok` or `unreachable`).
+The router uses a 3-second limit for each check.
 The router does not use a key for the health check.
 This health check path is never forwarded.
 

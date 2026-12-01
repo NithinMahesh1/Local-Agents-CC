@@ -25,7 +25,7 @@
     "url": "git+https://github.com/NithinMahesh1/Local-Agents-CC.git"
   },
   "license": "MIT",
-  "author": "Nithin Mahesh",
+  "author": "NithinMahesh1",
   "type": "module",
   "bin": {
     "claude-agents": "bin/claude-agents.js",

@@ -30,9 +30,10 @@ It has two commands. The first is `spark-router`, a small router on your compute
 
 - Node.js 22 or later.
 - Claude Code, signed in with your claude.ai account.
-- A model server program on your AI server that serves the Anthropic Messages API (`POST /v1/messages`), checks a Bearer API key, and answers `GET /health`. vLLM does all three.
+- A model server program on your AI server. Two kinds work:
+  - A server that serves the Anthropic Messages API (`POST /v1/messages`), checks a Bearer API key, and answers `GET /health`. vLLM does all three.
+  - A server that serves the OpenAI Chat Completions API (`POST /v1/chat/completions`) and lists its models at `GET /v1/models`, for example LM Studio or Ollama. The router converts each request and answer between the two API formats.
 - The model must support tool calling: the model asks Claude Code to run a tool, for example to read a file. Claude Code needs this for all of its work. In vLLM, turn it on with `--enable-auto-tool-choice` and the `--tool-call-parser` for your model.
-- If your server speaks only the OpenAI API, put a translating proxy in front of it: a program that converts each request and answer between the two API formats, for example LiteLLM. A proxy is not included.
 
 ### 1. Install
 
@@ -49,13 +50,16 @@ claude-agents --setup
 ```
 
 - The AI server is the computer that runs your local model, for example a DGX Spark with vLLM.
-- It asks for 3 things:
+- It asks for 5 things:
   - The AI server's address, for example `my-ai-server.local:8000`.
-  - The API key: the key that your AI server checks. For vLLM, it is the value of `VLLM_API_KEY` (or `--api-key`) on the AI server. The typing is not shown.
+  - The software on the AI server: 1 for vLLM (the Anthropic API, the default), or 2 for LM Studio or Ollama (the OpenAI API).
+  - The API key: the key that your AI server checks. For vLLM, it is the value of `VLLM_API_KEY` (or `--api-key`) on the AI server. If LM Studio or Ollama checks no key, type any text. The typing is not shown.
   - The model name. Setup lists the models that your AI server serves, and you pick one.
-- It checks that the AI server answers and accepts the key.
-- It saves the key in `~/.config/local-model/api-key` (on macOS and Linux, only you can read it) and the address and model name in `~/.config/local-model/settings.json`. On Windows, `~` is `%USERPROFILE%`.
-- Run it again at any time to change a value. Press Enter to keep a value.
+  - The label of your local model in Claude Code's `/model` menu. The default is "Local Agents".
+- It checks that the AI server answers and accepts the key. For vLLM, it asks `GET /health` and `GET /v1/models`. For LM Studio or Ollama, it asks only `GET /v1/models`, because they have no `/health` path.
+- It saves the key in `~/.config/local-model/api-key` (on macOS and Linux, only you can read it) and the other answers in `~/.config/local-model/settings.json`. On Windows, `~` is `%USERPROFILE%`.
+- Run it again at any time to change a value. Press Enter to keep a value. Setup changes only the first AI server and keeps the others. The model that you pick becomes the first model of that server, and its other models stay. When another server already uses that model name, setup asks again.
+- To add another AI server, for example LM Studio on your own computer, run `claude-agents --add-server`. See [More than one local server](docs/multiple-servers.md).
 - To use environment variables instead, see [Configuration](docs/configuration.md).
 
 ### 3. Start a session
@@ -127,7 +131,7 @@ Local-Agents-CC was built for, and runs every day with, an NVIDIA DGX Spark as t
 
 | Variable | Default | What it does |
 |---|---|---|
-| (settings file) | - | `claude-agents --setup` writes the address, the model name and the `/model` menu label to `~/.config/local-model/settings.json`. That file can also hold a `servers` list for more than one AI server (see [More than one local server](docs/multiple-servers.md)). To add a server, use `claude-agents --add-server` (see [Adding a server later](docs/multiple-servers.md#adding-a-server-later)). The environment variables below win over it. |
+| (settings file) | - | `claude-agents --setup` writes the address, the software, the model name and the `/model` menu label to `~/.config/local-model/settings.json`. That file can also hold a `servers` list for more than one AI server (see [More than one local server](docs/multiple-servers.md)). To add a server, use `claude-agents --add-server` (see [Adding a server later](docs/multiple-servers.md#adding-a-server-later)). The environment variables below win over it. |
 | `SPARK_ROUTER_PORT` | `8799` | Port the router listens on (127.0.0.1 only). |
 | `SPARK_ROUTER_LOCAL_MODELS` | `local-model` | Comma-separated model names that go to the AI server. The first name is the one `claude-agents` offers in `/model` and uses for `--all-local`. |
 | `SPARK_ROUTER_LOCAL_URL` | `http://your-ai-server.local:8000` | Your AI server's address. |
@@ -176,7 +180,7 @@ No. Claude requests go to `api.anthropic.com` unchanged, with your claude.ai log
 <details>
 <summary><strong>Which model servers work?</strong></summary>
 
-Any server that serves the Anthropic Messages API, checks a Bearer key and answers `GET /health`. The author tested vLLM. A server that speaks only the OpenAI API needs a translating proxy in front of it.
+Two kinds. A server that serves the Anthropic Messages API, checks a Bearer key and answers `GET /health`, for example vLLM. Or a server that serves the OpenAI Chat Completions API, for example LM Studio or Ollama: the router converts each request and answer. The author tested vLLM. See [More than one local server](docs/multiple-servers.md).
 </details>
 
 <details>
@@ -188,7 +192,7 @@ No. Any computer that can serve a model with tool calling works. The author test
 <details>
 <summary><strong>How fast is my local model?</strong></summary>
 
-Run `claude-agents --benchmark`. It sends one prompt 3 times to your AI server and prints the time to the first token and the speed in tokens per second. See [Command-line options](docs/command-line.md#measure-the-speed-of-your-ai-server).
+Run `claude-agents --benchmark`. It sends one prompt 3 times to your AI server and prints the time to the first token and the speed in tokens per second. It works only when the first AI server serves the Anthropic API (such as vLLM). See [Command-line options](docs/command-line.md#measure-the-speed-of-your-ai-server).
 </details>
 
 <details>

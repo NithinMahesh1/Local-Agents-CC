@@ -4,6 +4,7 @@ import {
   anthropicToOpenAIRequest,
   createStreamTranslator,
   openAIToAnthropicResponse,
+  StreamProblem,
 } from '../src/openai-translate.js';
 
 // The events of a stream as [type, data] pairs, read back from the SSE records.
@@ -378,7 +379,7 @@ describe('createStreamTranslator', () => {
     assert.deepStrictEqual(events[5][1], {
       type: 'message_delta',
       delta: { stop_reason: 'end_turn', stop_sequence: null },
-      usage: { output_tokens: 2 },
+      usage: { input_tokens: 11, output_tokens: 2 },
     });
     assert.deepStrictEqual(events[6][1], { type: 'message_stop' });
   });
@@ -466,19 +467,105 @@ describe('createStreamTranslator', () => {
     assert.strictEqual(messageDelta[1].delta.stop_reason, 'max_tokens');
   });
 
-  it('gives a full valid stream even when nothing came, and end() twice is empty', () => {
+  it('throws a StreamProblem from end() when no finish_reason came, then stays empty', () => {
     const t = createStreamTranslator();
-    const events = parseEvents(t.end());
-    assert.deepStrictEqual(events.map(([type]) => type), [
-      'message_start', 'message_delta', 'message_stop',
-    ]);
+    assert.ok(t.push(textChunk('Half an ans')).length > 0);
+    assert.throws(() => t.end(), (error) => {
+      assert.ok(error instanceof StreamProblem);
+      assert.strictEqual(error.message, 'stopped before the end of its answer');
+      return true;
+    });
     assert.deepStrictEqual(t.end(), []);
     assert.deepStrictEqual(t.push(textChunk('late')), []);
+  });
+
+  it('throws a StreamProblem from end() when nothing came', () => {
+    const t = createStreamTranslator();
+    assert.throws(() => t.end(), StreamProblem);
+  });
+
+  it('throws a StreamProblem for an error record, then stays empty', () => {
+    const records = [
+      { error: { message: 'context length exceeded', code: 400 } },
+      { object: 'error', message: 'context length exceeded' },
+    ];
+    for (const record of records) {
+      const t = createStreamTranslator();
+      t.push(textChunk('a'));
+      assert.throws(() => t.push(record), (error) => {
+        assert.ok(error instanceof StreamProblem);
+        assert.strictEqual(error.message, 'sent an error');
+        return true;
+      });
+      assert.deepStrictEqual(t.push(textChunk('late')), []);
+      assert.deepStrictEqual(t.end(), []);
+    }
+  });
+
+  it('puts the prompt token count of the last chunk in message_delta', () => {
+    const t = createStreamTranslator();
+    t.push(textChunk('a'));
+    t.push({ choices: [{ delta: {}, finish_reason: 'stop' }] });
+    t.push({ choices: [], usage: { prompt_tokens: 900, completion_tokens: 5 } });
+    const events = parseEvents(t.end());
+    const messageDelta = events.find(([type]) => type === 'message_delta');
+    assert.deepStrictEqual(messageDelta[1].usage, { input_tokens: 900, output_tokens: 5 });
   });
 
   it('ignores a chunk that is not an object', () => {
     const t = createStreamTranslator();
     assert.deepStrictEqual(t.push(null), []);
     assert.deepStrictEqual(t.push('x'), []);
+  });
+
+  it('starts a new tool block for each call of a server that sends no index', () => {
+    const t = createStreamTranslator();
+    const call = (id, name, args) => ({
+      choices: [{ delta: { tool_calls: [{ id, function: { name, arguments: args } }] } }],
+    });
+    const events = parseEvents([
+      ...t.push(call('a', 'Read', '{"p":1}')),
+      ...t.push(call('b', 'Bash', '{"c":2}')),
+      ...t.push({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+      ...t.end(),
+    ]);
+    const starts = events.filter(([type]) => type === 'content_block_start');
+    assert.deepStrictEqual(
+      starts.map(([, data]) => [data.index, data.content_block.id, data.content_block.name]),
+      [[0, 'a', 'Read'], [1, 'b', 'Bash']],
+    );
+    const deltas = events.filter(([type]) => type === 'content_block_delta');
+    assert.deepStrictEqual(
+      deltas.map(([, data]) => [data.index, data.delta.partial_json]),
+      [[0, '{"p":1}'], [1, '{"c":2}']],
+    );
+  });
+
+  it('joins the argument fragments of one call of a server that sends no index', () => {
+    const t = createStreamTranslator();
+    const fragment = (call) => ({ choices: [{ delta: { tool_calls: [call] } }] });
+    const events = parseEvents([
+      ...t.push(fragment({ id: 'a', function: { name: 'Read', arguments: '{"pa' } })),
+      ...t.push(fragment({ function: { arguments: 'th":"/"}' } })),
+      ...t.push(fragment({ id: 'a', function: { arguments: '' } })),
+      ...t.push({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] }),
+      ...t.end(),
+    ]);
+    const starts = events.filter(([type]) => type === 'content_block_start');
+    assert.strictEqual(starts.length, 1);
+    const joined = events.filter(([type]) => type === 'content_block_delta')
+      .map(([, data]) => data.delta.partial_json).join('');
+    assert.deepStrictEqual(JSON.parse(joined), { path: '/' });
+  });
+
+  it('starts a new tool block for a call with a name, no id and no index', () => {
+    const t = createStreamTranslator();
+    const fragment = (name) => ({
+      choices: [{ delta: { tool_calls: [{ function: { name, arguments: '{}' } }] } }],
+    });
+    const events = parseEvents([...t.push(fragment('Read')), ...t.push(fragment('Bash'))]);
+    const starts = events.filter(([type]) => type === 'content_block_start');
+    assert.deepStrictEqual(starts.map(([, data]) => data.content_block.name), ['Read', 'Bash']);
+    assert.notStrictEqual(starts[0][1].content_block.id, starts[1][1].content_block.id);
   });
 });

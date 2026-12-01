@@ -59,21 +59,45 @@ export async function runSetup({
       say();
       current = readConfig(withoutRouterVars(env), platform, {});
     }
+    // A valid servers list stays: setup changes only its first server, so the servers that
+    // --add-server added are kept. The first server keeps its own key file.
+    const base = readSettingsOrEmpty(file);
+    const { localUrl: _oldUrl, localModels: _oldModels, servers: _oldServers, ...rest } = base;
+    const oldServers = validServers(base, env, platform);
+    const keyFile = oldServers[0]?.keyFile?.trim() ?? current.keyFile;
+
     say('This saves the details of your AI server: the computer that runs your local model.');
     say(`The address and the model name go in ${file}`);
-    say(`The API key goes in ${current.keyFile}`);
+    say(`The API key goes in ${keyFile}`);
     say('Press Enter to keep a value in [brackets].');
     say();
 
     const oldUrl = current.localUrl === DEFAULT_LOCAL_URL ? undefined : current.localUrl;
     const localUrl = await askUrl(reader, oldUrl, say);
     const type = await askSoftware(reader, current.servers?.[0]?.type ?? 'anthropic', say);
-    const { key, isNew } = await askKey(reader, current.keyFile, say);
+    const { key, isNew } = await askKey(reader, keyFile, say);
 
     say();
     say('Checking the AI server...');
     const check = await checkServer({ localUrl, key, type, fetchFn, timeoutMs, say });
-    const localModel = await askModel(reader, check.models, current.localModels[0], say);
+    // A model name must not be on two servers. Ask again, as --add-server does.
+    let localModel;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const answer = await askModel(reader, check.models, current.localModels[0], say);
+      const lower = answer.toLowerCase();
+      const taken = oldServers.slice(1)
+        .find((entry) => entry.models.some((name) => name.trim().toLowerCase() === lower));
+      if (taken === undefined) {
+        localModel = answer;
+        break;
+      }
+      say(`Server "${taken.name}" already uses model "${answer}".`);
+    }
+    if (localModel === undefined) {
+      say('Nothing was saved. Choose a model name that no other server uses, then run');
+      say('claude-agents --setup again.');
+      return 1;
+    }
     const modelOptionName = await ask(
       reader, 'Label for the /model menu entry', current.modelOptionName,
     );
@@ -86,22 +110,28 @@ export async function runSetup({
     }
 
     if (isNew) {
-      saveKeyFile(current.keyFile, key, platform);
+      saveKeyFile(keyFile, key, platform);
     }
     // A single vLLM server stays in the simple localUrl/localModels shape (back-compatible).
     // An OpenAI-API server needs the "servers" list, because only that shape carries the type.
-    const base = readSettingsOrEmpty(file);
-    const { localUrl: _oldUrl, localModels: _oldModels, servers: _oldServers, ...rest } = base;
-    const settings = type === 'openai'
-      ? {
+    const first = { url: localUrl, models: [localModel], type, keyFile };
+    let settings;
+    if (oldServers.length > 0) {
+      // The chosen model comes first. The other models of the first server stay, each one once
+      // (case is ignored).
+      const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+      const models = [localModel, ...oldServers[0].models]
+        .filter((name, index, all) => all.findIndex((other) => same(other, name)) === index);
+      settings = {
         ...rest,
-        servers: [{
-          name: 'local', url: localUrl, models: [localModel], type: 'openai',
-          keyFile: current.keyFile,
-        }],
+        servers: [{ ...oldServers[0], ...first, models }, ...oldServers.slice(1)],
         modelOptionName,
-      }
-      : { ...rest, localUrl, localModels: [localModel], modelOptionName };
+      };
+    } else if (type === 'openai') {
+      settings = { ...rest, servers: [{ name: 'local', ...first }], modelOptionName };
+    } else {
+      settings = { ...rest, localUrl, localModels: [localModel], modelOptionName };
+    }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
 
@@ -430,6 +460,20 @@ export function withoutRouterVars(env) {
     ...rest
   } = env;
   return rest;
+}
+
+// The "servers" list of the settings, or [] when the list is missing or broken. Setup does not
+// keep a broken list: it replaces it.
+function validServers(settings, env, platform) {
+  if (!Array.isArray(settings.servers)) {
+    return [];
+  }
+  try {
+    readConfig(withoutRouterVars(env), platform, settings);
+  } catch {
+    return [];
+  }
+  return settings.servers;
 }
 
 // The settings file, or {} when it cannot be read: setup replaces a broken file.

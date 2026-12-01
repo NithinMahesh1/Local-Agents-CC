@@ -488,6 +488,137 @@ describe('setup.js', () => {
       assert.strictEqual(readSettingsFile(sFile).servers[0].type, 'openai');
     });
 
+    test('13f. a second setup keeps the servers that --add-server added', async () => {
+      const { tmpDir, env } = setupTmp();
+      const sFile = settingsFile(env, 'linux');
+      const deskKey = path.posix.join(tmpDir, 'api-key-desk');
+      fs.mkdirSync(path.dirname(sFile), { recursive: true });
+      fs.writeFileSync(sFile, JSON.stringify({
+        servers: [
+          { name: 'spark', url: 'http://127.0.0.1:8000', models: ['old-coder', 'NEW-CODER'],
+            type: 'anthropic' },
+          { name: 'desk', url: 'http://127.0.0.1:1234', models: ['desk-docs'], type: 'openai',
+            keyFile: deskKey },
+        ],
+        modelOptionName: 'Mine',
+      }));
+      const input = new PassThrough();
+      input.end('http://127.0.0.1:9000\n1\nnewkey\nnew-coder\n\n');
+      const output = { text: '', write(t) { this.text += t; return true; } };
+      const fetchFn = async (url) => (url.endsWith('/v1/models')
+        ? { ok: true, status: 200, json: async () => ({ data: [{ id: 'new-coder' }] }) }
+        : { ok: true, status: 200 });
+
+      const code = await runSetup({
+        env, platform: 'linux', input, output, fetchFn, timeoutMs: 1000,
+      });
+
+      // The chosen model comes first. The other model stays, and "NEW-CODER" is not kept twice.
+      assert.strictEqual(code, 0);
+      assert.deepStrictEqual(readSettingsFile(sFile), {
+        servers: [
+          { name: 'spark', url: 'http://127.0.0.1:9000', models: ['new-coder', 'old-coder'],
+            type: 'anthropic',
+            keyFile: path.posix.join(tmpDir, '.config', 'local-model', 'api-key') },
+          { name: 'desk', url: 'http://127.0.0.1:1234', models: ['desk-docs'], type: 'openai',
+            keyFile: deskKey },
+        ],
+        modelOptionName: 'Mine',
+      });
+    });
+
+    test('13g. a second setup refuses a model that another server uses', async () => {
+      const { tmpDir, env } = setupTmp();
+      const sFile = settingsFile(env, 'linux');
+      const before = JSON.stringify({
+        servers: [
+          { name: 'spark', url: 'http://127.0.0.1:8000', models: ['old-coder'], type: 'anthropic' },
+          { name: 'desk', url: 'http://127.0.0.1:1234', models: ['desk-docs'], type: 'openai' },
+        ],
+      });
+      fs.mkdirSync(path.dirname(sFile), { recursive: true });
+      fs.writeFileSync(sFile, before);
+      const input = new PassThrough();
+      input.end('http://127.0.0.1:9000\n1\nnewkey\nDESK-docs\n1\ndesk-DOCS\n\n');
+      const output = { text: '', write(t) { this.text += t; return true; } };
+      const fetchFn = async (url) => (url.endsWith('/v1/models')
+        ? { ok: true, status: 200, json: async () => ({ data: [{ id: 'DESK-docs' }] }) }
+        : { ok: true, status: 200 });
+
+      const code = await runSetup({
+        env, platform: 'linux', input, output, fetchFn, timeoutMs: 1000,
+      });
+
+      // Setup asks for the model 3 times, then stops before the label question.
+      assert.strictEqual(code, 1);
+      assert.ok(output.text.includes('Server "desk" already uses model "DESK-docs"'));
+      assert.ok(output.text.includes('Server "desk" already uses model "desk-DOCS"'));
+      assert.ok(output.text.includes('Nothing was saved.'));
+      assert.ok(!output.text.includes('Label for the /model menu entry'));
+      assert.strictEqual(fs.readFileSync(sFile, 'utf8'), before);
+      const keyFile = path.posix.join(tmpDir, '.config', 'local-model', 'api-key');
+      assert.strictEqual(fs.existsSync(keyFile), false);
+    });
+
+    test('13h. a second setup asks again for a model that another server uses', async () => {
+      const { env } = setupTmp();
+      const sFile = settingsFile(env, 'linux');
+      fs.mkdirSync(path.dirname(sFile), { recursive: true });
+      fs.writeFileSync(sFile, JSON.stringify({
+        servers: [
+          { name: 'spark', url: 'http://127.0.0.1:8000', models: ['old-coder'], type: 'anthropic' },
+          { name: 'desk', url: 'http://127.0.0.1:1234', models: ['desk-docs'], type: 'openai' },
+        ],
+      }));
+      const input = new PassThrough();
+      input.end('http://127.0.0.1:9000\n1\nnewkey\nDESK-docs\nnew-coder\n\n');
+      const output = { text: '', write(t) { this.text += t; return true; } };
+      const fetchFn = async (url) => (url.endsWith('/v1/models')
+        ? { ok: true, status: 200, json: async () => ({ data: [{ id: 'new-coder' }] }) }
+        : { ok: true, status: 200 });
+
+      const code = await runSetup({
+        env, platform: 'linux', input, output, fetchFn, timeoutMs: 1000,
+      });
+
+      assert.strictEqual(code, 0);
+      assert.ok(output.text.includes('Server "desk" already uses model "DESK-docs"'));
+      const saved = readSettingsFile(sFile);
+      assert.deepStrictEqual(saved.servers[0].models, ['new-coder', 'old-coder']);
+      assert.deepStrictEqual(saved.servers[1].models, ['desk-docs']);
+    });
+
+    test('13i. setup keeps the key file of the first server when a variable is set', async () => {
+      const { tmpDir, env } = setupTmp();
+      const sFile = settingsFile(env, 'linux');
+      const sparkKey = path.posix.join(tmpDir, 'api-key-spark');
+      fs.mkdirSync(path.dirname(sFile), { recursive: true });
+      fs.writeFileSync(sFile, JSON.stringify({
+        servers: [
+          { name: 'spark', url: 'http://127.0.0.1:8000', models: ['old-coder'], type: 'anthropic',
+            keyFile: sparkKey },
+        ],
+      }));
+      const input = new PassThrough();
+      input.end('http://127.0.0.1:9000\n1\nnewkey\nnew-coder\n\n');
+      const output = { text: '', write(t) { this.text += t; return true; } };
+      const fetchFn = async (url) => (url.endsWith('/v1/models')
+        ? { ok: true, status: 200, json: async () => ({ data: [{ id: 'new-coder' }] }) }
+        : { ok: true, status: 200 });
+
+      const code = await runSetup({
+        env: { ...env, SPARK_ROUTER_LOCAL_URL: 'http://127.0.0.1:8000' },
+        platform: 'linux', input, output, fetchFn, timeoutMs: 1000,
+      });
+
+      assert.strictEqual(code, 0);
+      assert.ok(output.text.includes(`The API key goes in ${sparkKey}`));
+      assert.strictEqual(readSettingsFile(sFile).servers[0].keyFile, sparkKey);
+      assert.strictEqual(fs.readFileSync(sparkKey, 'utf8'), 'newkey\n');
+      const defaultKey = path.posix.join(tmpDir, '.config', 'local-model', 'api-key');
+      assert.strictEqual(fs.existsSync(defaultKey), false);
+    });
+
     test('14. wrong key (no save)', async () => {
       const { tmpDir, env } = setupTmp();
       const input = new PassThrough();

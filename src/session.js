@@ -16,14 +16,17 @@ server (the computer that runs your local model).
 Usage:
   claude-agents [claude-agents flags] [claude options and arguments]
 
-First time: run claude-agents --setup. It asks for your AI server's address, its API key and
-the model name, and checks that the AI server answers.
+First time: run claude-agents --setup. It asks for your AI server's address, its software
+(vLLM, LM Studio or Ollama), its API key and the model name, and checks that the AI server
+answers.
 
 claude-agents flags (in any position; they do not go to claude):
-  --setup       Ask for the AI server's address, API key and model name, save them, check
-                the AI server, then exit. Use it alone. Starts no router and no claude.
+  --setup       Ask for the AI server's address, software, API key, model name and /model
+                label, save them, check the AI server, then exit. Use it alone. Starts no
+                router and no claude.
   --benchmark   Measure the speed of your AI server: 3 runs of one prompt, then exit. Prints
                 the time to the first token and the output speed in tokens per second.
+                Only for a first AI server that serves the Anthropic API (vLLM).
                 Use it alone. Starts no router and no claude.
   --add-server  Add another AI server, for a second machine or a local LM Studio or Ollama.
                 Asks for its name, address, software, API key and model name, checks it and

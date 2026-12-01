@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { after, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -42,6 +43,7 @@ fs.writeFileSync(env.FAKE_CLAUDE_OUT, JSON.stringify({
     ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
     ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY,
     ANTHROPIC_CUSTOM_MODEL_OPTION: env.ANTHROPIC_CUSTOM_MODEL_OPTION,
+    ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME,
     ANTHROPIC_DEFAULT_OPUS_MODEL: env.ANTHROPIC_DEFAULT_OPUS_MODEL,
   },
 }));
@@ -573,6 +575,28 @@ describe('main', { timeout: 60000 }, () => {
     }
   });
 
+  it('starts --all-local when the first server uses the OpenAI API and answers', async () => {
+    const server = await listen(healthHandler('ok'));
+    try {
+      const { env, outFile } = setUpSession(server.address().port);
+      const folder = path.join(env.HOME, '.config', 'local-model');
+      fs.mkdirSync(folder, { recursive: true });
+      const servers = [{ name: 'lm', url: 'http://127.0.0.1:9', models: ['m1'], type: 'openai' }];
+      fs.writeFileSync(path.join(folder, 'settings.json'), JSON.stringify({ servers }));
+      const stderr = makeSink();
+
+      const code = await main(['--all-local', '-p', 'hi'], { env, stdout: makeSink(), stderr });
+
+      assert.equal(code, 7);
+      assert.doesNotMatch(stderr.text, /not answering/);
+      const seen = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+      assert.ok(seen.args.includes('--model=m1'));
+      assert.equal(seen.env.ANTHROPIC_DEFAULT_OPUS_MODEL, 'm1');
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it('warns and still runs claude when the local model server is down', async () => {
     const server = await listen(healthHandler('unreachable'));
     try {
@@ -682,10 +706,31 @@ describe('main', { timeout: 60000 }, () => {
       await closeServer(server);
     }
   });
+
+  it('passes the /model label of the settings file to claude', async () => {
+    const server = await listen(healthHandler('ok'));
+    try {
+      const { env, outFile } = setUpSession(server.address().port);
+      const folder = path.join(env.HOME, '.config', 'local-model');
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, 'settings.json'), '{"modelOptionName": "My Box"}\n');
+
+      const code = await main(['-p', 'hi'], { env, stdout: makeSink(), stderr: makeSink() });
+
+      assert.equal(code, 7);
+      const seen = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+      assert.equal(seen.env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME, 'My Box');
+    } finally {
+      await closeServer(server);
+    }
+  });
 });
 
-describe('main: --setup and --benchmark must be used alone', () => {
-  for (const argv of [['--setup', '-c'], ['--benchmark', '--all-local']]) {
+describe('main: --setup, --add-server and --benchmark must be used alone', () => {
+  const cases = [
+    ['--setup', '-c'], ['--add-server', '--all-local'], ['--benchmark', '--all-local'],
+  ];
+  for (const argv of cases) {
     it(`${argv.join(' ')} -> exit 1 with a message`, async () => {
       const stderr = makeSink();
       const stdout = makeSink();
@@ -695,6 +740,38 @@ describe('main: --setup and --benchmark must be used alone', () => {
       assert.strictEqual(stdout.text, '');
     });
   }
+});
+
+describe('main: --add-server and --benchmark', () => {
+  it('--add-server without saved settings stops with a hint to run --setup', async () => {
+    const dir = makeDir('add-server-none');
+    const stdin = new PassThrough();
+    stdin.end('');
+    const stdout = makeSink();
+    const stderr = makeSink();
+    const code = await main(['--add-server'], {
+      env: { HOME: dir, USERPROFILE: dir }, stdin, stdout, stderr,
+    });
+    assert.strictEqual(code, 1);
+    assert.match(stdout.text, /No AI server is set up yet\. Run claude-agents --setup first\./);
+  });
+
+  it('--benchmark stops when the first server uses the OpenAI API', async () => {
+    const dir = makeDir('benchmark-openai');
+    const folder = path.join(dir, '.config', 'local-model');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'settings.json'), JSON.stringify({
+      servers: [{ name: 'lm', url: 'http://127.0.0.1:9', models: ['m1'], type: 'openai' }],
+    }));
+    const stdout = makeSink();
+    const stderr = makeSink();
+    const code = await main(['--benchmark'], {
+      env: { HOME: dir, USERPROFILE: dir }, stdout, stderr,
+    });
+    assert.strictEqual(code, 1);
+    assert.match(stderr.text, /--benchmark measures only servers that use the Anthropic API/);
+    assert.strictEqual(stdout.text, '');
+  });
 });
 
 describe('main: help and settings errors', () => {

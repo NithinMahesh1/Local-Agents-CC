@@ -290,6 +290,43 @@ describe('router with more than one server', () => {
       });
   });
 
+  it('ends a stream with an error event when the server sends an error record', async () => {
+    const records = [
+      JSON.stringify({ id: 'c1', model: 'm', choices: [{ delta: { content: 'Hi' } }] }),
+      JSON.stringify({ error: { message: 'upstream secret text' } }),
+    ];
+    await withServers({ typeB: 'openai', desktop: openAIStream(records) },
+      async ({ url, logLines }) => {
+        const { status, body } = await send(url, {
+          body: { model: 'desktop-docs', stream: true, messages: [] },
+        });
+        assert.strictEqual(status, 200);
+        assert.ok(sseTypes(body).includes('error'));
+        assert.strictEqual(sseTypes(body).includes('message_stop'), false);
+        assert.match(body, /the local server 'desktop' sent an error/);
+        assert.strictEqual(body.includes('upstream secret text'), false);
+        assert.ok(logLines.some((line) => line.includes('FAILED (sent an error)')));
+        assert.strictEqual(logLines.join('\n').includes('upstream secret text'), false);
+      });
+  });
+
+  it('ends a stream with an error event when the answer breaks off', async () => {
+    const records = [
+      JSON.stringify({ id: 'c1', model: 'm', choices: [{ delta: { content: 'Half an' } }] }),
+    ];
+    await withServers({ typeB: 'openai', desktop: openAIStream(records) },
+      async ({ url, logLines }) => {
+        const { status, body } = await send(url, {
+          body: { model: 'desktop-docs', stream: true, messages: [] },
+        });
+        assert.strictEqual(status, 200);
+        assert.ok(sseTypes(body).includes('error'));
+        assert.strictEqual(sseTypes(body).includes('message_stop'), false);
+        assert.match(body, /the local server 'desktop' stopped before the end of its answer/);
+        assert.ok(logLines.some((line) => line.includes('FAILED (stopped before the end')));
+      });
+  });
+
   it('passes an error status of an openai server on, without its body', async () => {
     const failing = (req, res) => {
       res.writeHead(429, { 'content-type': 'application/json' });
@@ -503,6 +540,65 @@ describe('router with more than one server', () => {
         await closeServer(router);
       }
       await fakeB.close();
+    }
+  });
+
+  it('asks an openai server GET /v1/models without a key, not GET /health', async () => {
+    const desktop = (req, res) => {
+      res.writeHead(req.url === '/v1/models' ? 200 : 404, { 'content-type': 'application/json' });
+      res.end('{"data":[]}');
+    };
+    await withServers({ typeB: 'openai', desktop }, async ({ url, b }) => {
+      const { body } = await send(url, { method: 'GET', path: '/__spark-router/health' });
+      assert.deepStrictEqual(JSON.parse(body), {
+        router: 'ok',
+        local_model_server: 'ok',
+        servers: { spark: 'ok', desktop: 'ok' },
+      });
+      assert.deepStrictEqual(b.requests.map((r) => `${r.method} ${r.url}`), ['GET /v1/models']);
+      assert.strictEqual(b.requests[0].headers.authorization, undefined);
+      assert.strictEqual(b.requests[0].headers['x-api-key'], undefined);
+    });
+  });
+
+  it('counts 401 and 403 from an openai server as up, and 404 or 500 as unreachable', async () => {
+    for (const [status, expected] of [[401, 'ok'], [403, 'ok'], [404, 'unreachable'],
+      [500, 'unreachable']]) {
+      const desktop = (req, res) => {
+        res.writeHead(status);
+        res.end();
+      };
+      await withServers({ typeB: 'openai', desktop }, async ({ url }) => {
+        const { body } = await send(url, { method: 'GET', path: '/__spark-router/health' });
+        assert.deepStrictEqual(JSON.parse(body).servers, { spark: 'ok', desktop: expected });
+      });
+    }
+  });
+
+  it('reports local_model_server ok when the first server is an openai server', async () => {
+    const fakeA = await startFake((req, res) => {
+      res.writeHead(req.url === '/v1/models' ? 200 : 404);
+      res.end();
+    });
+    let router = null;
+    try {
+      router = await startRouter({
+        port: 0,
+        servers: [{ name: 'lm', url: fakeA.url, models: ['m1'], type: 'openai', key: 'k1' }],
+        log: { info() {}, warn() {} },
+      });
+      const url = `http://127.0.0.1:${router.address().port}`;
+      const { body } = await send(url, { method: 'GET', path: '/__spark-router/health' });
+      assert.deepStrictEqual(JSON.parse(body), {
+        router: 'ok',
+        local_model_server: 'ok',
+        servers: { lm: 'ok' },
+      });
+    } finally {
+      if (router !== null) {
+        await closeServer(router);
+      }
+      await fakeA.close();
     }
   });
 });

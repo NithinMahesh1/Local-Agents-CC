@@ -16,13 +16,13 @@ These options can be in any position. `claude-agents` removes them before it sta
 
 | Option | What it does |
 | :--- | :--- |
-| `--setup` | Asks for the AI server's address, API key and model name, saves them, checks the AI server, then exits. Use it alone. Starts no router and no Claude Code. |
-| `--benchmark` | Measures the speed of your AI server: 3 runs of one prompt, then exits. Prints the time to the first token and tokens per second. Use it alone. |
+| `--setup` | Asks for the AI server's address, software (vLLM, or LM Studio or Ollama), API key, model name and `/model` menu label, saves them, checks the AI server, then exits. Use it alone. Starts no router and no Claude Code. |
+| `--benchmark` | Measures the speed of your AI server: 3 runs of one prompt, then exits. Prints the time to the first token and tokens per second. Works only when the first AI server serves the Anthropic API (such as vLLM). Use it alone. |
 | `--add-server` | Add another AI server, for a second machine or a local LM Studio or Ollama. Asks for its name, address, software, API key and model name, checks it and saves it, then exits. Use it alone. Starts no router and no claude. |
 | `--all-local` | Sends every request to your AI server: the main session, all agents and Claude Code's background jobs. No request uses your Claude plan. Web search is off, because it runs on Anthropic's servers. If the AI server does not answer, the command stops with an error. A Stop hook sends the model back once when a reply announces a step but makes no tool call. Details: [The --all-local mode](how-it-works.md#the---all-local-mode). |
 | `--missed-tool-calls` | Shows how often the Stop hook of `--all-local` sessions sent the model back, by kind, model and project, then exits. It starts no router and no claude. It reads `missed-tool-events.jsonl` in the log folder, or the file that `SPARK_MISSED_EVENTS_FILE` names. |
 | `--missed-events-file <file>` | Only together with `--missed-tool-calls`: read this file instead. `--missed-events-file=<file>` also works. Used alone, it is an error. |
-| `--help`, `-h` | Shows the help of `claude-agents`. This works only when `--help` or `-h` is the only argument, or comes only with `--all-local` or `--missed-tool-calls`. With `--setup` or `--benchmark`, it is an error, because those options work only alone. In all other cases, the option goes to Claude Code. |
+| `--help`, `-h` | Shows the help of `claude-agents`. This works only when `--help` or `-h` is the only argument, or comes only with `--all-local` or `--missed-tool-calls`. With `--setup`, `--add-server` or `--benchmark`, it is an error, because those options work only alone. In all other cases, the option goes to Claude Code. |
 
 `claude-agents --version` shows the version of Claude Code, because `--version` goes to Claude Code. To see the version of this package, use `spark-router --version`.
 
@@ -53,7 +53,8 @@ These Claude Code options are often useful with `claude-agents` (checked with Cl
 
 | Command | What it does |
 | :--- | :--- |
-| `claude-agents --setup` | First-time setup: saves the AI server's address, API key and model name. |
+| `claude-agents --setup` | First-time setup: saves the AI server's address, software, API key, model name and `/model` menu label. |
+| `claude-agents --add-server` | Adds another AI server, for example LM Studio or Ollama on this computer. |
 | `claude-agents --benchmark` | Measures the speed of your AI server and exits. |
 | `claude-agents` | A normal session. Claude models go to Anthropic; your local model is in `/model` as "Local Agents". |
 | `claude-agents -c` | Continues the last conversation in this folder. |
@@ -70,6 +71,8 @@ These Claude Code options are often useful with `claude-agents` (checked with Cl
 For each run it prints: the time to the first token (how long you wait before the answer starts) and the output speed in tokens per second (tok/s). Then it prints the median (the middle value) of the 3 runs.
 
 It uses the saved settings: the address and the first model name (from `claude-agents --setup` or the environment variables) and the API key file.
+
+It works only when the first AI server serves the Anthropic API (such as vLLM). When the first server in the settings file has the type `openai` (LM Studio or Ollama), it prints a message and exits with code 1.
 
 It must be used alone. It starts no router and no Claude Code. Exit code 0 when all runs work, 1 otherwise.
 
