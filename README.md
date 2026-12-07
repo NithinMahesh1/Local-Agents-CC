@@ -35,6 +35,29 @@ It has two commands. The first is `spark-router`, a small router on your compute
   - A server that serves the OpenAI Chat Completions API (`POST /v1/chat/completions`) and lists its models at `GET /v1/models`, for example LM Studio or Ollama. The router converts each request and answer between the two API formats.
 - The model must support tool calling: the model asks Claude Code to run a tool, for example to read a file. Claude Code needs this for all of its work. In vLLM, turn it on with `--enable-auto-tool-choice` and the `--tool-call-parser` for your model.
 
+### Set up a model server
+
+Do this before step 2: `claude-agents --setup` checks that the server answers. The server can run on another computer on your network or on the computer that runs Claude Code. Use the official guides to install it and to get a model that supports tool calling.
+
+- vLLM (in setup, choose software 1):
+  - Install: [vLLM quickstart](https://docs.vllm.ai/en/stable/getting_started/quickstart/).
+  - Start: `vllm serve <model> --enable-auto-tool-choice --tool-call-parser <parser>`, with the tool-call parser for your model ([vLLM tool calling](https://docs.vllm.ai/en/stable/features/tool_calling/)). Set the key with `--api-key` or `VLLM_API_KEY`. A full example with Docker: [DGX Spark notes](docs/dgx-spark.md).
+  - Address: port 8000 by default, for example `http://my-ai-server.local:8000`.
+- LM Studio (in setup, choose software 2):
+  - Install: [download LM Studio](https://lmstudio.ai/download), then load a model.
+  - Start: the "Start server" switch in the Developer tab, or `lms server start` ([LM Studio server docs](https://lmstudio.ai/docs/developer/core/server)).
+  - Address: the port that LM Studio shows (its [OpenAI API docs](https://lmstudio.ai/docs/developer/openai-compat) use 1234), for example `http://127.0.0.1:1234` on the same computer.
+- Ollama (in setup, choose software 2):
+  - Install: [download Ollama](https://ollama.com/download), then run `ollama pull <model>`.
+  - Start: open the app. On Linux, run `ollama serve` if the server is not running yet ([Ollama quickstart](https://docs.ollama.com/quickstart)).
+  - Address: port 11434 by default, for example `http://127.0.0.1:11434` on the same computer.
+
+For all three:
+
+- Give setup the address without a path such as `/v1`.
+- The server's context window must be larger than `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (see [Configuration](#configuration)). Ollama's default window depends on GPU memory and can be much smaller ([Ollama context length](https://docs.ollama.com/context-length)): set `OLLAMA_CONTEXT_LENGTH` above 120,000, or lower `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
+- For a server on another computer, make sure that it listens on your network: vLLM `--host`, LM Studio "Serve on Local Network", Ollama `OLLAMA_HOST` (see the [Ollama FAQ](https://docs.ollama.com/faq)). Allow its port only from your home network. Do not open it to the internet.
+
 ### 1. Install
 
 ```bash
